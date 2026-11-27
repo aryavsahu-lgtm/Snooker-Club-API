@@ -1,0 +1,6 @@
+{
+  "name": "Cue & Console POS",
+  "description": "Light-mode Point-of-Sale and time-billing system for Snooker Clubs and PlayStation 5 Gaming Lounges.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
