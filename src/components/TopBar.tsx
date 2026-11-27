@@ -1,5 +1,6 @@
 import { LogOut, Settings } from 'lucide-react';
 import { ActiveNavView } from '../types/pos';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   clubName: string;
@@ -70,8 +71,9 @@ export function TopBar({
           </button>
         </nav>
 
-        {/* Zone 3: Settings & Sign Out */}
+        {/* Zone 3: Install App, Settings & Sign Out */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <PWAInstallButton variant="topbar" />
           <button
             type="button"
             onClick={onOpenSettings}

@@ -11,6 +11,7 @@ import { CreateAccountPage } from './components/CreateAccountPage';
 import { DailyLedgerView } from './components/DailyLedgerView';
 import { FloorSummaryBar } from './components/FloorSummaryBar';
 import { AuthSession, LoginPage } from './components/LoginPage';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { StationCard } from './components/StationCard';
 import { TopBar } from './components/TopBar';
@@ -237,37 +238,43 @@ export default function App() {
   if (!authSession) {
     if (authPage === 'register') {
       return (
-        <CreateAccountPage
-          clubName={store.settings.clubName}
-          onAccountCreated={({ username, fullName }) => {
-            setLoginNotice({
-              username,
-              message: `Account created for ${fullName}. Sign in below to enter the dashboard.`,
-            });
-            setAuthPage('login');
-          }}
-          onBackToLogin={() => {
-            setAuthPage('login');
-          }}
-        />
+        <>
+          <CreateAccountPage
+            clubName={store.settings.clubName}
+            onAccountCreated={({ username, fullName }) => {
+              setLoginNotice({
+                username,
+                message: `Account created for ${fullName}. Sign in below to enter the dashboard.`,
+              });
+              setAuthPage('login');
+            }}
+            onBackToLogin={() => {
+              setAuthPage('login');
+            }}
+          />
+          <OfflineIndicator />
+        </>
       );
     }
 
     return (
-      <LoginPage
-        clubName={store.settings.clubName}
-        clubSubtitle={store.settings.clubSubtitle}
-        initialUsername={loginNotice?.username ?? ''}
-        successNotice={loginNotice?.message ?? null}
-        onAuthenticated={(session) => {
-          setLoginNotice(null);
-          setAuthSession(session);
-        }}
-        onGoToCreateAccount={() => {
-          setLoginNotice(null);
-          setAuthPage('register');
-        }}
-      />
+      <>
+        <LoginPage
+          clubName={store.settings.clubName}
+          clubSubtitle={store.settings.clubSubtitle}
+          initialUsername={loginNotice?.username ?? ''}
+          successNotice={loginNotice?.message ?? null}
+          onAuthenticated={(session) => {
+            setLoginNotice(null);
+            setAuthSession(session);
+          }}
+          onGoToCreateAccount={() => {
+            setLoginNotice(null);
+            setAuthPage('register');
+          }}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -515,6 +522,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <OfflineIndicator />
     </div>
   );
 }

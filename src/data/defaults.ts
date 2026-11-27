@@ -1,4 +1,4 @@
-import { CanteenItem, ClubSettings, Station } from '../types/pos';
+import type { CanteenItem, ClubSettings, Station } from '../types/pos.ts';
 
 export const DEFAULT_STATIONS: Station[] = [
   {

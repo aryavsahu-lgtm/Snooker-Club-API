@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#18181B" />
+  <rect x="28" y="28" width="456" height="456" rx="88" stroke="#27272A" stroke-width="6" />
+  <!-- Top Accent Bar (Snooker Green + PS5 Royal Blue) -->
+  <path d="M116 96H256V110H116C112.134 110 109 106.866 109 103C109 99.134 112.134 96 116 96Z" fill="#15803D" />
+  <path d="M256 96H396C399.866 96 403 99.134 403 103C403 106.866 399.866 110 396 110H256V96Z" fill="#1D4ED8" />
+  <!-- Snooker Ball Emblem -->
+  <circle cx="188" cy="272" r="78" fill="#15803D" />
+  <circle cx="164" cy="246" r="20" fill="#4ADE80" fill-opacity="0.45" />
+  <circle cx="188" cy="272" r="24" fill="#F9F8F6" />
+  <!-- PS5 Console Ring Emblem -->
+  <circle cx="324" cy="272" r="78" fill="#1D4ED8" />
+  <circle cx="324" cy="272" r="40" stroke="#F9F8F6" stroke-width="16" />
+  <!-- Subtle Base Rule -->
+  <rect x="148" y="394" width="216" height="14" rx="7" fill="#F9F8F6" fill-opacity="0.88" />
+</svg>

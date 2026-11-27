@@ -1,9 +1,9 @@
 import 'dotenv/config';
-import express, { NextFunction, Request, Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  AuthenticatedRequest,
+  type AuthenticatedRequest,
   AuthLoginSchema,
   AuthRegisterSchema,
   checkLoginRateLimit,

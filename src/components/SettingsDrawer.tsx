@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Database, Plus, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
+import { Database, Plus, RefreshCw, RotateCcw, Smartphone, Trash2, X } from 'lucide-react';
 import { AtlasSyncStatus } from '../hooks/usePosStore';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   ActiveSession,
   CanteenItem,
@@ -701,6 +702,24 @@ export function SettingsDrawer({
                     />
                     <span>{dbStatus.syncing ? 'Checking Atlas...' : 'Sync from MongoDB Atlas'}</span>
                   </button>
+                </div>
+
+                {/* Install Standalone App (Free PWA) */}
+                <div className="p-3 bg-[#FFFFFF] border border-[#EAE8E3] rounded-xl space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-[#18181B] inline-flex items-center gap-1.5">
+                      <Smartphone className="w-3.5 h-3.5 text-[#15803D]" aria-hidden="true" />
+                      <span>Install as Mobile / Desktop App</span>
+                    </p>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-[#F3F1EC] text-[#3F3F46]">
+                      Free PWA
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#64748B] leading-relaxed">
+                    Add Cue &amp; Console POS to your Android, iPhone, or counter PC home screen as
+                    a full-screen app synced live with MongoDB Atlas.
+                  </p>
+                  <PWAInstallButton variant="card" />
                 </div>
 
                 <div className="space-y-2 pt-1">

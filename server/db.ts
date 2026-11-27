@@ -1,4 +1,4 @@
-import { Db, MongoClient, ServerApiVersion } from 'mongodb';
+import { type Db, MongoClient, ServerApiVersion } from 'mongodb';
 import {
   DEFAULT_CANTEEN_MENU,
   DEFAULT_SETTINGS,
