@@ -3,7 +3,7 @@ import { Download, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
-  variant?: 'topbar' | 'card';
+  variant?: 'topbar' | 'card' | 'login';
 }
 
 export function PWAInstallButton({ variant = 'topbar' }: PWAInstallButtonProps) {
@@ -48,6 +48,15 @@ export function PWAInstallButton({ variant = 'topbar' }: PWAInstallButtonProps) 
           <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span className="hidden sm:inline">Install App</span>
         </button>
+      ) : variant === 'login' ? (
+        <button
+          type="button"
+          onClick={() => void handleClick()}
+          className="w-full h-10 px-4 text-xs font-semibold text-[#18181B] bg-[#FFFFFF] hover:bg-[#F3F1EC] border border-[#EAE8E3] rounded-lg active:scale-[0.97] transition-all inline-flex items-center justify-center gap-2 shadow-[0_1px_2px_rgba(16,24,40,0.04)] whitespace-nowrap"
+        >
+          <Smartphone className="w-4 h-4 text-[#15803D] shrink-0" aria-hidden="true" />
+          <span>{isInstallable ? 'Install App on This Phone' : 'Add App to Phone Home Screen'}</span>
+        </button>
       ) : (
         <button
           type="button"
@@ -85,7 +94,7 @@ export function PWAInstallButton({ variant = 'topbar' }: PWAInstallButtonProps) 
                     Install Cue &amp; Console POS
                   </h3>
                   <p className="mt-1 text-xs text-[#64748B]">
-                    Run full-screen from your home screen with live MongoDB Atlas sync.
+                    Run full-screen from your home screen with real-time multi-device sync.
                   </p>
                 </div>
                 <button

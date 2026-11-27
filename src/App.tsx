@@ -4,19 +4,27 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, X } from 'lucide-react';
+import {
+  onAuthStateChanged,
+  sendEmailVerification,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import { CheckCircle2, LogOut, MailCheck, RefreshCw, X } from 'lucide-react';
 import { CanteenDrawer } from './components/CanteenDrawer';
 import { CheckoutModal } from './components/CheckoutModal';
 import { CreateAccountPage } from './components/CreateAccountPage';
 import { DailyLedgerView } from './components/DailyLedgerView';
 import { FloorSummaryBar } from './components/FloorSummaryBar';
-import { AuthSession, LoginPage } from './components/LoginPage';
+import { LoginPage } from './components/LoginPage';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { StationCard } from './components/StationCard';
 import { TopBar } from './components/TopBar';
 import { TransferDrawer } from './components/TransferDrawer';
+import { DEFAULT_SETTINGS } from './data/defaults';
 import { usePosStore } from './hooks/usePosStore';
+import { auth } from './lib/firebase';
 import { ActiveNavView, CompletedTransaction, FloorFilter, Station } from './types/pos';
 import { computeSessionMetrics, formatINR, getLocalDateKey } from './utils/billing';
 
@@ -32,18 +40,30 @@ interface ToastMessage {
 }
 
 export default function App() {
-  // Hold Bearer session strictly in JS/React memory (never localStorage/sessionStorage)
-  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authRefreshTick, setAuthRefreshTick] = useState(0);
   const [authPage, setAuthPage] = useState<'login' | 'register'>('login');
-  const [loginNotice, setLoginNotice] = useState<{ username: string; message: string } | null>(
-    null,
-  );
-  const handleUnauthorized = useCallback(() => {
-    setAuthSession(null);
-    setAuthPage('login');
+  const [pendingClubName, setPendingClubName] = useState<string>('');
+  const [verifyFeedback, setVerifyFeedback] = useState<string | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+    });
+    return unsubscribe;
   }, []);
 
-  const store = usePosStore(authSession?.token ?? null, handleUnauthorized);
+  const verifiedUser = useMemo(() => {
+    // Depend on authRefreshTick so reload() immediately updates verification status
+    void authRefreshTick;
+    if (!firebaseUser) return null;
+    return firebaseUser.emailVerified ? firebaseUser : null;
+  }, [firebaseUser, authRefreshTick]);
+
+  const store = usePosStore(verifiedUser, pendingClubName || undefined);
   const [activeView, setActiveView] = useState<ActiveNavView>('floor');
   const [floorFilter, setFloorFilter] = useState<FloorFilter>('all');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -54,25 +74,52 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const handleLogout = useCallback(() => {
-    const token = authSession?.token;
-    setAuthSession(null);
     setAuthPage('login');
-    setLoginNotice(null);
+    setPendingClubName('');
+    setVerifyFeedback(null);
     setSettingsOpen(false);
     setCanteenDrawerStationId(null);
     setTransferDrawerStationId(null);
     setPendingCheckout(null);
     setReprintTx(null);
     setToast(null);
-    if (token) {
-      void fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {
-        // Session is already cleared locally
-      });
+    void signOut(auth).catch(() => {
+      // Auth listener clears user state
+    });
+  }, []);
+
+  const handleCheckVerification = async () => {
+    if (!firebaseUser) return;
+    setVerifyBusy(true);
+    setVerifyFeedback(null);
+    try {
+      await firebaseUser.reload();
+      if (auth.currentUser?.emailVerified) {
+        setFirebaseUser(auth.currentUser);
+        setAuthRefreshTick((t) => t + 1);
+      } else {
+        setVerifyFeedback('Email is not verified yet. Open the verification link in your inbox, then tap again.');
+      }
+    } catch {
+      setVerifyFeedback('Could not check verification status. Please try again.');
+    } finally {
+      setVerifyBusy(false);
     }
-  }, [authSession?.token]);
+  };
+
+  const handleResendVerification = async () => {
+    if (!firebaseUser) return;
+    setVerifyBusy(true);
+    setVerifyFeedback(null);
+    try {
+      await sendEmailVerification(firebaseUser);
+      setVerifyFeedback('Verification email sent. Check your inbox and spam folder.');
+    } catch {
+      setVerifyFeedback('Please wait a moment before requesting another verification email.');
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
 
   const showToast = (text: string, receiptTx?: CompletedTransaction) => {
     setToast({ id: Date.now(), text, receiptTx });
@@ -133,7 +180,13 @@ export default function App() {
       todayCollectedRevenue,
       todaySessionsCount,
     };
-  }, [store.stations, store.activeSessions, store.now, store.settings.roundingIncrement, store.transactions]);
+  }, [
+    store.stations,
+    store.activeSessions,
+    store.now,
+    store.settings.roundingIncrement,
+    store.transactions,
+  ]);
 
   const availableStations = useMemo(
     () => store.stations.filter((s) => !store.activeSessions[s.id]),
@@ -235,22 +288,33 @@ export default function App() {
     </div>
   );
 
-  if (!authSession) {
+  // 1. Initial Auth Session Boot
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#F9F8F6] text-[#18181B] flex flex-col justify-center items-center px-4">
+        <div className="w-full max-w-[360px] bg-[#FFFFFF] border border-[#EAE8E3] rounded-xl shadow-[0_1px_2px_rgba(16,24,40,0.04)] overflow-hidden">
+          <div className="h-[3px] w-full flex" aria-hidden="true">
+            <div className="w-1/2 bg-[#15803D]" />
+            <div className="w-1/2 bg-[#1D4ED8]" />
+          </div>
+          <div className="p-6 text-center">
+            <p className="text-sm font-semibold text-[#18181B]">Loading Cue &amp; Console POS</p>
+            <p className="mt-1 text-xs text-[#64748B]">Checking your signed-in workspace...</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Unauthenticated Auth Screens
+  if (!firebaseUser) {
     if (authPage === 'register') {
       return (
         <>
           <CreateAccountPage
-            clubName={store.settings.clubName}
-            onAccountCreated={({ username, fullName }) => {
-              setLoginNotice({
-                username,
-                message: `Account created for ${fullName}. Sign in below to enter the dashboard.`,
-              });
-              setAuthPage('login');
-            }}
-            onBackToLogin={() => {
-              setAuthPage('login');
-            }}
+            defaultClubName={DEFAULT_SETTINGS.clubName}
+            onClubNameChosen={(name) => setPendingClubName(name)}
+            onBackToLogin={() => setAuthPage('login')}
           />
           <OfflineIndicator />
         </>
@@ -260,21 +324,103 @@ export default function App() {
     return (
       <>
         <LoginPage
-          clubName={store.settings.clubName}
-          clubSubtitle={store.settings.clubSubtitle}
-          initialUsername={loginNotice?.username ?? ''}
-          successNotice={loginNotice?.message ?? null}
-          onAuthenticated={(session) => {
-            setLoginNotice(null);
-            setAuthSession(session);
-          }}
-          onGoToCreateAccount={() => {
-            setLoginNotice(null);
-            setAuthPage('register');
-          }}
+          clubName={DEFAULT_SETTINGS.clubName}
+          clubSubtitle={DEFAULT_SETTINGS.clubSubtitle}
+          onGoToCreateAccount={() => setAuthPage('register')}
         />
         <OfflineIndicator />
       </>
+    );
+  }
+
+  // 3. Email Verification Gate (for Email/Password signups)
+  if (!verifiedUser) {
+    return (
+      <div className="min-h-screen bg-[#F9F8F6] text-[#18181B] flex flex-col justify-center items-center px-4 py-8">
+        <div className="w-full max-w-[420px] bg-[#FFFFFF] border border-[#EAE8E3] rounded-xl shadow-[0_1px_2px_rgba(16,24,40,0.04)] overflow-hidden card-cascade-in">
+          <div className="h-[3px] w-full bg-[#D97706]" aria-hidden="true" />
+          <div className="p-6 sm:p-7">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#FEF3C7] text-[#92400E] text-[11px] font-semibold">
+              <MailCheck className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Verify Your Email</span>
+            </div>
+
+            <h1 className="mt-3 text-xl font-bold tracking-tight text-[#18181B]">
+              Confirm your email to unlock your lounge
+            </h1>
+            <p className="mt-2 text-xs text-[#64748B] leading-relaxed">
+              We sent a verification link to{' '}
+              <span className="font-semibold text-[#18181B]">
+                {firebaseUser.email ?? 'your email address'}
+              </span>
+              . Click that link to protect your private POS workspace, then continue below.
+            </p>
+
+            {verifyFeedback && (
+              <div
+                role="status"
+                className="mt-4 px-3 py-2.5 text-xs font-medium text-[#3F3F46] bg-[#F9F8F6] border border-[#EAE8E3] rounded-lg"
+              >
+                {verifyFeedback}
+              </div>
+            )}
+
+            <div className="mt-5 space-y-2.5">
+              <button
+                type="button"
+                disabled={verifyBusy}
+                onClick={handleCheckVerification}
+                className="w-full h-11 px-4 text-sm font-semibold text-[#FFFFFF] bg-[#18181B] hover:bg-[#27272A] disabled:opacity-55 rounded-lg active:scale-[0.97] transition-all inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 shrink-0 ${verifyBusy ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>I&apos;ve Verified — Enter Dashboard</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={verifyBusy}
+                onClick={handleResendVerification}
+                className="w-full h-10 px-4 text-xs font-semibold text-[#18181B] bg-[#F9F8F6] hover:bg-[#F3F1EC] disabled:opacity-55 border border-[#EAE8E3] rounded-lg active:scale-[0.97] transition-all inline-flex items-center justify-center whitespace-nowrap"
+              >
+                Resend Verification Email
+              </button>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full h-10 px-4 text-xs font-medium text-[#64748B] hover:text-[#18181B] bg-[#FFFFFF] hover:bg-[#F9F8F6] border border-[#EAE8E3] rounded-lg active:scale-[0.97] transition-all inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <OfflineIndicator />
+      </div>
+    );
+  }
+
+  // 4. First-Time Workspace Provisioning / Loading
+  if (store.loadingWorkspace) {
+    return (
+      <div className="min-h-screen bg-[#F9F8F6] text-[#18181B] flex flex-col justify-center items-center px-4">
+        <div className="w-full max-w-[380px] bg-[#FFFFFF] border border-[#EAE8E3] rounded-xl shadow-[0_1px_2px_rgba(16,24,40,0.04)] overflow-hidden">
+          <div className="h-[3px] w-full flex" aria-hidden="true">
+            <div className="w-1/2 bg-[#15803D]" />
+            <div className="w-1/2 bg-[#1D4ED8]" />
+          </div>
+          <div className="p-6 text-center">
+            <p className="text-sm font-semibold text-[#18181B]">Preparing your lounge floor</p>
+            <p className="mt-1 text-xs text-[#64748B]">
+              Syncing Snooker tables, PS5 stations, and active timers...
+            </p>
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -282,6 +428,8 @@ export default function App() {
     <div className="min-h-screen bg-[#F9F8F6] text-[#18181B] flex flex-col overflow-x-hidden">
       <TopBar
         clubName={store.settings.clubName}
+        userName={verifiedUser.displayName ?? ''}
+        userEmail={verifiedUser.email ?? ''}
         activeView={activeView}
         onChangeView={setActiveView}
         onOpenSettings={() => setSettingsOpen(true)}

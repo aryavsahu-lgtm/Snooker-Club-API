@@ -1,0 +1,531 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function tenantExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function tenantExistsAfter(userId) {
+      return existsAfter(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // --- Validation Blueprints (Pillar 2: Anti-Update-Gap) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'clubName',
+          'clubSubtitle',
+          'receiptFooter',
+          'roundingIncrement',
+          'nextReceiptSeq',
+          'onboardingComplete',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'clubName',
+          'clubSubtitle',
+          'receiptFooter',
+          'roundingIncrement',
+          'nextReceiptSeq',
+          'onboardingComplete',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.clubName is string && data.clubName.size() >= 1 && data.clubName.size() <= 80
+        && data.clubSubtitle is string && data.clubSubtitle.size() <= 120
+        && data.receiptFooter is string && data.receiptFooter.size() <= 200
+        && data.roundingIncrement is number && (data.roundingIncrement == 1 || data.roundingIncrement == 5 || data.roundingIncrement == 10)
+        && data.nextReceiptSeq is number && data.nextReceiptSeq >= 1 && data.nextReceiptSeq <= 99999999
+        && data.onboardingComplete is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPs5Rates(rates) {
+      return rates is map
+        && rates.keys().hasAll(['1p', '2p', '3p', '4p'])
+        && rates.keys().hasOnly(['1p', '2p', '3p', '4p'])
+        && rates['1p'] is number && rates['1p'] > 0 && rates['1p'] <= 50000
+        && rates['2p'] is number && rates['2p'] > 0 && rates['2p'] <= 50000
+        && rates['3p'] is number && rates['3p'] > 0 && rates['3p'] <= 50000
+        && rates['4p'] is number && rates['4p'] > 0 && rates['4p'] <= 50000;
+    }
+
+    function isValidStation(data, userId, stationId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'name',
+          'type',
+          'billingUnit',
+          'rate',
+          'order',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'name',
+          'subtitle',
+          'type',
+          'billingUnit',
+          'rate',
+          'ps5Rates',
+          'order',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == stationId && data.id.size() <= 64 && isValidId(data.id)
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 80))
+        && data.type is string && (data.type == 'snooker' || data.type == 'ps5')
+        && data.billingUnit is string && (data.billingUnit == 'minute' || data.billingUnit == 'hour')
+        && data.rate is number && data.rate > 0 && data.rate <= 50000
+        && (!('ps5Rates' in data) || isValidPs5Rates(data.ps5Rates))
+        && data.order is number && data.order >= 0 && data.order <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCanteenItem(data, userId, itemId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'name',
+          'price',
+          'category',
+          'order',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'name',
+          'price',
+          'category',
+          'order',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == itemId && data.id.size() <= 64 && isValidId(data.id)
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.price is number && data.price >= 0 && data.price <= 50000
+        && data.category is string && (data.category == 'drinks' || data.category == 'snacks')
+        && data.order is number && data.order >= 0 && data.order <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActiveSession(data, userId, stationId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'stationId',
+          'mode',
+          'status',
+          'startedAt',
+          'startedAtIso',
+          'prepaidMinutes',
+          'totalPausedMs',
+          'segments',
+          'canteenOrder',
+          'customerName',
+          'customerPhone',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'stationId',
+          'mode',
+          'status',
+          'startedAt',
+          'startedAtIso',
+          'prepaidMinutes',
+          'pausedAt',
+          'totalPausedMs',
+          'ps5Mode',
+          'segments',
+          'canteenOrder',
+          'customerName',
+          'customerPhone',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 64 && isValidId(data.id)
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.stationId is string && data.stationId == stationId && data.stationId.size() <= 64 && isValidId(data.stationId)
+        && data.mode is string && (data.mode == 'open' || data.mode == 'prepaid')
+        && data.status is string && (data.status == 'running' || data.status == 'paused')
+        && data.startedAt is number && data.startedAt > 0
+        && data.startedAtIso is string && data.startedAtIso.size() >= 1 && data.startedAtIso.size() <= 40
+        && data.prepaidMinutes is number && data.prepaidMinutes >= 0 && data.prepaidMinutes <= 1440
+        && (!('pausedAt' in data) || data.pausedAt == null || (data.pausedAt is number && data.pausedAt > 0))
+        && data.totalPausedMs is number && data.totalPausedMs >= 0
+        && (!('ps5Mode' in data) || data.ps5Mode == null || (data.ps5Mode is string && (data.ps5Mode == '1p' || data.ps5Mode == '2p' || data.ps5Mode == '3p' || data.ps5Mode == '4p')))
+        && data.segments is list && data.segments.size() >= 1 && data.segments.size() <= 100 && data.segments[0] is map
+        && data.canteenOrder is list && data.canteenOrder.size() <= 100 && (data.canteenOrder.size() == 0 || data.canteenOrder[0] is map)
+        && data.customerName is string && data.customerName.size() <= 80
+        && data.customerPhone is string && data.customerPhone.size() <= 24
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId, transactionId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'receiptNumber',
+          'stationId',
+          'stationName',
+          'stationType',
+          'mode',
+          'startedAt',
+          'startedAtIso',
+          'completedAt',
+          'completedAtIso',
+          'activeDurationMs',
+          'totalPausedMs',
+          'segments',
+          'canteenOrder',
+          'timeCharge',
+          'canteenCharge',
+          'subtotal',
+          'discountType',
+          'discountValue',
+          'discount',
+          'totalAmount',
+          'wasOvertime',
+          'paymentMethod',
+          'customerName',
+          'customerPhone',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'receiptNumber',
+          'stationId',
+          'stationName',
+          'stationType',
+          'mode',
+          'startedAt',
+          'startedAtIso',
+          'completedAt',
+          'completedAtIso',
+          'activeDurationMs',
+          'totalPausedMs',
+          'segments',
+          'canteenOrder',
+          'timeCharge',
+          'canteenCharge',
+          'subtotal',
+          'discountType',
+          'discountValue',
+          'discount',
+          'totalAmount',
+          'durationLimitMinutes',
+          'wasOvertime',
+          'paymentMethod',
+          'customerName',
+          'customerPhone',
+          'status',
+          'createdAt'
+        ])
+        && data.id is string && data.id == transactionId && data.id.size() <= 64 && isValidId(data.id)
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.receiptNumber is string && data.receiptNumber.size() >= 1 && data.receiptNumber.size() <= 32
+        && data.stationId is string && data.stationId.size() >= 1 && data.stationId.size() <= 64
+        && data.stationName is string && data.stationName.size() >= 1 && data.stationName.size() <= 60
+        && data.stationType is string && (data.stationType == 'snooker' || data.stationType == 'ps5')
+        && data.mode is string && (data.mode == 'open' || data.mode == 'prepaid')
+        && data.startedAt is number && data.startedAt > 0
+        && data.startedAtIso is string && data.startedAtIso.size() >= 1 && data.startedAtIso.size() <= 40
+        && data.completedAt is number && data.completedAt >= data.startedAt
+        && data.completedAtIso is string && data.completedAtIso.size() >= 1 && data.completedAtIso.size() <= 40
+        && data.activeDurationMs is number && data.activeDurationMs >= 0
+        && data.totalPausedMs is number && data.totalPausedMs >= 0
+        && data.segments is list && data.segments.size() >= 1 && data.segments.size() <= 100 && data.segments[0] is map
+        && data.canteenOrder is list && data.canteenOrder.size() <= 100 && (data.canteenOrder.size() == 0 || data.canteenOrder[0] is map)
+        && data.timeCharge is number && data.timeCharge >= 0
+        && data.canteenCharge is number && data.canteenCharge >= 0
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discountType is string && (data.discountType == 'flat' || data.discountType == 'percent')
+        && data.discountValue is number && data.discountValue >= 0
+        && data.discount is number && data.discount >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && (!('durationLimitMinutes' in data) || data.durationLimitMinutes == null || (data.durationLimitMinutes is number && data.durationLimitMinutes >= 0 && data.durationLimitMinutes <= 1440))
+        && data.wasOvertime is bool
+        && data.paymentMethod is string && (data.paymentMethod == 'cash' || data.paymentMethod == 'upi' || data.paymentMethod == 'card')
+        && data.customerName is string && data.customerName.size() <= 80
+        && data.customerPhone is string && data.customerPhone.size() <= 24
+        && data.status is string && data.status == 'completed'
+        && data.createdAt is timestamp;
+    }
+
+    // --- Tenant Root Profile & Settings (Pillar 6: Strict PII Isolation) ---
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update Club Settings / Profile
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'clubName',
+            'clubSubtitle',
+            'receiptFooter',
+            'roundingIncrement',
+            'updatedAt'
+          ]) ||
+          // Action: Advance Receipt Sequence / Onboarding Flag
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'nextReceiptSeq',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'onboardingComplete',
+            'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'clubName',
+            'clubSubtitle',
+            'receiptFooter',
+            'roundingIncrement',
+            'nextReceiptSeq',
+            'onboardingComplete',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+
+      // --- Tenant Subcollection: Stations ---
+      match /stations/{stationId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(stationId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(stationId)
+          && isValidStation(incoming(), userId, stationId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (tenantExists(userId) || tenantExistsAfter(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(stationId)
+          && isValidStation(incoming(), userId, stationId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && tenantExists(userId)
+          && (
+            // Action: Edit Station Details & Pricing
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'subtitle',
+              'type',
+              'billingUnit',
+              'rate',
+              'ps5Rates',
+              'order',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(stationId)
+          && existing().userId == request.auth.uid
+          && tenantExists(userId);
+      }
+
+      // --- Tenant Subcollection: Canteen Items ---
+      match /canteen_items/{itemId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(itemId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidCanteenItem(incoming(), userId, itemId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (tenantExists(userId) || tenantExistsAfter(userId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidCanteenItem(incoming(), userId, itemId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && tenantExists(userId)
+          && (
+            // Action: Edit Menu Item
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'price',
+              'category',
+              'order',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && existing().userId == request.auth.uid
+          && tenantExists(userId);
+      }
+
+      // --- Tenant Subcollection: Active Floor Sessions ---
+      match /active_sessions/{stationId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(stationId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(stationId)
+          && isValidActiveSession(incoming(), userId, stationId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && tenantExists(userId)
+          && exists(/databases/$(database)/documents/users/$(userId)/stations/$(stationId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(stationId)
+          && isValidActiveSession(incoming(), userId, stationId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().stationId == existing().stationId
+          && incoming().startedAt == existing().startedAt
+          && incoming().startedAtIso == existing().startedAtIso
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && tenantExists(userId)
+          && (
+            // Action: Pause / Resume Session
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'pausedAt',
+              'totalPausedMs',
+              'updatedAt'
+            ]) ||
+            // Action: Switch PS5 Controller Rate Tier
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ps5Mode',
+              'segments',
+              'updatedAt'
+            ]) ||
+            // Action: Extend Prepaid Time
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'prepaidMinutes',
+              'updatedAt'
+            ]) ||
+            // Action: Update Canteen Order
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'canteenOrder',
+              'updatedAt'
+            ]) ||
+            // Action: Update Customer Details
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'customerName',
+              'customerPhone',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(stationId)
+          && existing().userId == request.auth.uid
+          && tenantExists(userId);
+      }
+
+      // --- Tenant Subcollection: Completed Transactions (Terminal State Locked) ---
+      match /transactions/{transactionId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(transactionId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), userId, transactionId)
+          && incoming().createdAt == request.time
+          && tenantExists(userId);
+
+        // Pillar 4.6: Terminal State Locking — settled receipts are strictly immutable
+        allow update: if false;
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && existing().userId == request.auth.uid
+          && tenantExists(userId);
+      }
+    }
+  }
+}

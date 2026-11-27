@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -42,10 +43,14 @@ function verifySameOrigin(req: Request, res: Response, next: NextFunction): void
     return;
   }
 
-  const forwardedHost = req.get('x-forwarded-host') ?? req.get('host') ?? '';
+  const forwardedHost = (req.get('x-forwarded-host') ?? '').split(',')[0]?.trim() ?? '';
+  const directHost = (req.get('host') ?? '').trim();
   try {
     const parsedOrigin = new URL(originHeader);
-    if (forwardedHost && parsedOrigin.host === forwardedHost) {
+    if (
+      (forwardedHost && parsedOrigin.host === forwardedHost) ||
+      (directHost && parsedOrigin.host === directHost)
+    ) {
       next();
       return;
     }
@@ -58,6 +63,7 @@ function verifySameOrigin(req: Request, res: Response, next: NextFunction): void
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
@@ -310,8 +316,35 @@ async function startServer() {
   // Mount Vite middleware in dev or serve built SPA in production
   if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
+      },
+      plugins: hmrDisabled
+        ? [
+            {
+              name: 'disable-hmr-client-ws',
+              enforce: 'post',
+              transform(code, id) {
+                if (id.includes('vite/dist/client/client.mjs') || id.includes('@vite/client')) {
+                  return {
+                    code: code
+                      .replace(
+                        'await wsTransport.connect(handlers);',
+                        'return; // HMR WebSocket disabled by DISABLE_HMR',
+                      )
+                      .replace('await wsTransport.disconnect();', 'return;')
+                      .replace('wsTransport.send(data);', 'return;'),
+                    map: null,
+                  };
+                }
+                return null;
+              },
+            },
+          ]
+        : [],
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -327,7 +360,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     const { configured, dbName } = getMongoConfig();
     console.log(
       `Cue & Console POS server listening on http://0.0.0.0:${PORT} (MongoDB Atlas: ${

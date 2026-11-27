@@ -1,0 +1,526 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Multi-tenant lounge owner profile, private email PII, and club billing settings.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the tenant owner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Owner email address (private PII)."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the counter owner or operator."
+        },
+        "clubName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Snooker club or gaming lounge name."
+        },
+        "clubSubtitle": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Short tagline shown on receipts and sign-in."
+        },
+        "receiptFooter": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Custom footer message printed on checkout receipts."
+        },
+        "roundingIncrement": {
+          "type": "number",
+          "enum": [1, 5, 10],
+          "description": "Bill rounding increment in INR."
+        },
+        "nextReceiptSeq": {
+          "type": "number",
+          "description": "Monotonically increasing receipt sequence number."
+        },
+        "onboardingComplete": {
+          "type": "boolean",
+          "description": "Whether initial default tables and canteen items were seeded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when tenant profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last profile/settings update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "clubName",
+        "clubSubtitle",
+        "receiptFooter",
+        "roundingIncrement",
+        "nextReceiptSeq",
+        "onboardingComplete",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Station": {
+      "title": "Station",
+      "description": "A Snooker table or PlayStation 5 console belonging strictly to one tenant.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Stable station identifier matching the document ID."
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Station display name."
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional station subtitle or table tier."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["snooker", "ps5"],
+          "description": "Station category."
+        },
+        "billingUnit": {
+          "type": "string",
+          "enum": ["minute", "hour"],
+          "description": "Per-minute billing for Snooker or per-hour billing for PS5."
+        },
+        "rate": {
+          "type": "number",
+          "description": "Base rate in INR per billing unit."
+        },
+        "ps5Rates": {
+          "type": "object",
+          "description": "Optional 4-tier hourly rates (1p, 2p, 3p, 4p) for PS5 stations."
+        },
+        "order": {
+          "type": "number",
+          "description": "Display sort index."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "name",
+        "type",
+        "billingUnit",
+        "rate",
+        "order",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CanteenItem": {
+      "title": "CanteenItem",
+      "description": "Food or beverage add-on item sold by the lounge canteen.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Canteen item identifier matching document ID."
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Menu item name."
+        },
+        "price": {
+          "type": "number",
+          "description": "Item price in INR."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["drinks", "snacks"],
+          "description": "Canteen category."
+        },
+        "order": {
+          "type": "number",
+          "description": "Display sort index."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "name",
+        "price",
+        "category",
+        "order",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ActiveSession": {
+      "title": "ActiveSession",
+      "description": "Live running or paused floor session synced across counter devices in real time.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Session identifier."
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "stationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Station ID matching the document ID."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["open", "prepaid"],
+          "description": "Open time or fixed prepaid session."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["running", "paused"],
+          "description": "Current timer state."
+        },
+        "startedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when session started."
+        },
+        "startedAtIso": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "ISO-8601 start timestamp."
+        },
+        "prepaidMinutes": {
+          "type": "number",
+          "description": "Prepaid duration in minutes (0 for open time)."
+        },
+        "pausedAt": {
+          "type": "number",
+          "description": "Epoch ms when paused, or null when running."
+        },
+        "totalPausedMs": {
+          "type": "number",
+          "description": "Cumulative paused duration in milliseconds."
+        },
+        "ps5Mode": {
+          "type": "string",
+          "enum": ["1p", "2p", "3p", "4p"],
+          "description": "Active PS5 controller tier (null for Snooker)."
+        },
+        "segments": {
+          "type": "array",
+          "description": "Bounded rate segments (max 100) supporting split-rate billing."
+        },
+        "canteenOrder": {
+          "type": "array",
+          "description": "Bounded canteen order lines (max 100)."
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional customer name."
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Optional customer phone."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "stationId",
+        "mode",
+        "status",
+        "startedAt",
+        "startedAtIso",
+        "prepaidMinutes",
+        "totalPausedMs",
+        "segments",
+        "canteenOrder",
+        "customerName",
+        "customerPhone",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Immutable completed checkout receipt stored in the tenant's Daily Sales Ledger.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Transaction identifier matching document ID."
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "receiptNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Formatted receipt number."
+        },
+        "stationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Originating station ID."
+        },
+        "stationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Station name snapshot."
+        },
+        "stationType": {
+          "type": "string",
+          "enum": ["snooker", "ps5"],
+          "description": "Station category snapshot."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["open", "prepaid"],
+          "description": "Billing mode snapshot."
+        },
+        "startedAt": {
+          "type": "number",
+          "description": "Start epoch ms."
+        },
+        "startedAtIso": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "ISO start timestamp."
+        },
+        "completedAt": {
+          "type": "number",
+          "description": "Completion epoch ms."
+        },
+        "completedAtIso": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "ISO completion timestamp."
+        },
+        "activeDurationMs": {
+          "type": "number",
+          "description": "Billable active duration in milliseconds."
+        },
+        "totalPausedMs": {
+          "type": "number",
+          "description": "Total paused milliseconds excluded from billing."
+        },
+        "segments": {
+          "type": "array",
+          "description": "Bounded billable rate segments (max 100)."
+        },
+        "canteenOrder": {
+          "type": "array",
+          "description": "Bounded canteen items billed (max 100)."
+        },
+        "timeCharge": {
+          "type": "number",
+          "description": "Table/console time charge in INR."
+        },
+        "canteenCharge": {
+          "type": "number",
+          "description": "Canteen subtotal in INR."
+        },
+        "subtotal": {
+          "type": "number",
+          "description": "Pre-discount subtotal in INR."
+        },
+        "discountType": {
+          "type": "string",
+          "enum": ["flat", "percent"],
+          "description": "Discount calculation mode."
+        },
+        "discountValue": {
+          "type": "number",
+          "description": "Raw discount input value."
+        },
+        "discount": {
+          "type": "number",
+          "description": "Discount amount applied in INR."
+        },
+        "totalAmount": {
+          "type": "number",
+          "description": "Final settled receipt total in INR."
+        },
+        "durationLimitMinutes": {
+          "type": "number",
+          "description": "Prepaid duration limit in minutes or null for open time."
+        },
+        "wasOvertime": {
+          "type": "boolean",
+          "description": "Whether prepaid session exceeded its duration limit."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cash", "upi", "card"],
+          "description": "Settlement payment mode."
+        },
+        "customerName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional customer name."
+        },
+        "customerPhone": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Optional customer phone."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed"],
+          "description": "Terminal settled state; transactions cannot be mutated after creation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "receiptNumber",
+        "stationId",
+        "stationName",
+        "stationType",
+        "mode",
+        "startedAt",
+        "startedAtIso",
+        "completedAt",
+        "completedAtIso",
+        "activeDurationMs",
+        "totalPausedMs",
+        "segments",
+        "canteenOrder",
+        "timeCharge",
+        "canteenCharge",
+        "subtotal",
+        "discountType",
+        "discountValue",
+        "discount",
+        "totalAmount",
+        "wasOvertime",
+        "paymentMethod",
+        "customerName",
+        "customerPhone",
+        "status",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Tenant owner profile and club POS configuration, isolated strictly to the owner UID."
+    },
+    "/users/{userId}/stations/{stationId}": {
+      "schema": { "$ref": "#/entities/Station" },
+      "description": "Tenant-owned Snooker tables and PS5 consoles."
+    },
+    "/users/{userId}/canteen_items/{itemId}": {
+      "schema": { "$ref": "#/entities/CanteenItem" },
+      "description": "Tenant-owned canteen drink and snack catalog."
+    },
+    "/users/{userId}/active_sessions/{stationId}": {
+      "schema": { "$ref": "#/entities/ActiveSession" },
+      "description": "Live running or paused sessions synced across devices for the owning tenant."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Immutable completed checkout receipts for the owning tenant's Daily Sales Ledger."
+    }
+  }
+}
