@@ -73,6 +73,47 @@ function makeSafeId(prefix: string): string {
   );
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+/**
+ * Recursively strips `undefined` properties from plain objects/arrays while
+ * leaving Firestore FieldValue sentinels (e.g. serverTimestamp()) untouched.
+ */
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+async function deleteRefsInChunks(
+  refs: Array<ReturnType<typeof doc>>,
+  chunkSize = 12,
+): Promise<void> {
+  for (let i = 0; i < refs.length; i += chunkSize) {
+    const slice = refs.slice(i, i + chunkSize);
+    if (slice.length === 0) continue;
+    const batch = writeBatch(db);
+    slice.forEach((ref) => batch.delete(ref));
+    await batch.commit();
+  }
+}
+
 function normalizeStationFromDoc(data: Record<string, unknown>, docId: string): Station {
   const type = data.type === 'ps5' ? 'ps5' : 'snooker';
   const billingUnit = data.billingUnit === 'hour' ? 'hour' : 'minute';
@@ -213,6 +254,10 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
 
   const uid = user && user.emailVerified ? user.uid : null;
 
+  // Keep preferredClubName in a ref so auth onboarding uses it without re-subscribing listeners
+  const preferredClubNameRef = useRef(preferredClubName);
+  preferredClubNameRef.current = preferredClubName;
+
   // Auto-onboarding + real-time multi-device Firestore listeners
   useEffect(() => {
     if (!uid || !user) {
@@ -243,14 +288,14 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
 
       try {
         const profileSnap = await getDoc(userRef);
+        let needsOnboarding = false;
 
         if (!profileSnap.exists()) {
-          // Brand-new tenant: atomically create profile + seed default stations & canteen items
-          const batch = writeBatch(db);
-          const clubName = truncateString(
-            preferredClubName || DEFAULT_SETTINGS.clubName,
-            80,
-          ) || DEFAULT_SETTINGS.clubName;
+          // Step 1: Create tenant root profile FIRST so subsequent subcollection creates
+          // pass tenantExists(userId) in a single rule check (well under Firestore's 20-call batch cap).
+          const clubName =
+            truncateString(preferredClubNameRef.current || DEFAULT_SETTINGS.clubName, 80) ||
+            DEFAULT_SETTINGS.clubName;
           const displayName =
             truncateString(
               user!.displayName || user!.email?.split('@')[0] || 'Lounge Owner',
@@ -258,53 +303,87 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
             ) || 'Lounge Owner';
           const email = truncateString(user!.email || '', 254);
 
-          batch.set(userRef, {
-            uid: uid!,
-            email,
-            displayName,
-            clubName,
-            clubSubtitle: truncateString(DEFAULT_SETTINGS.clubSubtitle, 120),
-            receiptFooter: truncateString(DEFAULT_SETTINGS.receiptFooter, 200),
-            roundingIncrement: DEFAULT_SETTINGS.roundingIncrement,
-            nextReceiptSeq: DEFAULT_SETTINGS.nextReceiptSeq,
-            onboardingComplete: true,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-
-          DEFAULT_STATIONS.forEach((st, idx) => {
-            const stRef = doc(db, 'users', uid!, 'stations', st.id);
-            const payload: Record<string, unknown> = {
-              id: st.id,
-              userId: uid!,
-              name: truncateString(st.name, 60),
-              type: st.type,
-              billingUnit: st.billingUnit,
-              rate: st.rate,
-              order: idx,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            };
-            if (st.subtitle) payload.subtitle = truncateString(st.subtitle, 80);
-            if (st.type === 'ps5' && st.ps5Rates) payload.ps5Rates = st.ps5Rates;
-            batch.set(stRef, payload);
-          });
-
-          DEFAULT_CANTEEN_MENU.forEach((item, idx) => {
-            const itemRef = doc(db, 'users', uid!, 'canteen_items', item.id);
-            batch.set(itemRef, {
-              id: item.id,
-              userId: uid!,
-              name: truncateString(item.name, 60),
-              price: item.price,
-              category: item.category,
-              order: idx,
+          try {
+            await setDoc(userRef, {
+              uid: uid!,
+              email,
+              displayName,
+              clubName,
+              clubSubtitle: truncateString(DEFAULT_SETTINGS.clubSubtitle, 120),
+              receiptFooter: truncateString(DEFAULT_SETTINGS.receiptFooter, 200),
+              roundingIncrement: DEFAULT_SETTINGS.roundingIncrement,
+              nextReceiptSeq: DEFAULT_SETTINGS.nextReceiptSeq,
+              onboardingComplete: false,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
-          });
+            needsOnboarding = true;
+          } catch (createErr) {
+            const recheck = await getDoc(userRef);
+            if (!recheck.exists()) {
+              throw createErr;
+            }
+            needsOnboarding = recheck.data()?.onboardingComplete === false;
+          }
+        } else if (profileSnap.data()?.onboardingComplete === false) {
+          needsOnboarding = true;
+        }
 
-          await batch.commit();
+        if (needsOnboarding) {
+          const [existingStations, existingCanteen] = await Promise.all([
+            getDocs(query(collection(db, 'users', uid!, 'stations'), where('userId', '==', uid!))),
+            getDocs(
+              query(collection(db, 'users', uid!, 'canteen_items'), where('userId', '==', uid!)),
+            ),
+          ]);
+
+          // Step 2: Seed default Snooker tables & PS5 setups (5 docs = 5 exists() checks)
+          if (existingStations.empty) {
+            const stationsBatch = writeBatch(db);
+            DEFAULT_STATIONS.forEach((st, idx) => {
+              const stRef = doc(db, 'users', uid!, 'stations', st.id);
+              const payload: Record<string, unknown> = {
+                id: st.id,
+                userId: uid!,
+                name: truncateString(st.name, 60),
+                type: st.type,
+                billingUnit: st.billingUnit,
+                rate: st.rate,
+                order: idx,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              };
+              if (st.subtitle) payload.subtitle = truncateString(st.subtitle, 80);
+              if (st.type === 'ps5' && st.ps5Rates) payload.ps5Rates = st.ps5Rates;
+              stationsBatch.set(stRef, payload);
+            });
+            await stationsBatch.commit();
+          }
+
+          // Step 3: Seed default canteen items (6 docs = 6 exists() checks)
+          if (existingCanteen.empty) {
+            const canteenBatch = writeBatch(db);
+            DEFAULT_CANTEEN_MENU.forEach((item, idx) => {
+              const itemRef = doc(db, 'users', uid!, 'canteen_items', item.id);
+              canteenBatch.set(itemRef, {
+                id: item.id,
+                userId: uid!,
+                name: truncateString(item.name, 60),
+                price: item.price,
+                category: item.category,
+                order: idx,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            });
+            await canteenBatch.commit();
+          }
+
+          // Step 4: Mark tenant onboarding complete
+          await updateDoc(userRef, {
+            onboardingComplete: true,
+            updatedAt: serverTimestamp(),
+          });
         }
       } catch (err) {
         if (!cancelled) {
@@ -446,7 +525,7 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
       cancelled = true;
       unsubscribers.forEach((u) => u());
     };
-  }, [uid, user, preferredClubName]);
+  }, [uid, user]);
 
   const runSafeWrite = useCallback(
     (op: OperationType, path: string, fn: () => Promise<void>) => {
@@ -477,7 +556,7 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
       const activeRate = getStationRate(station, ps5Mode);
       const label = getSegmentLabel(station, ps5Mode);
 
-      const initialSegment: RateSegment = {
+      const initialSegment: RateSegment = stripUndefined({
         id: makeSafeId('seg'),
         stationId: station.id,
         stationName: truncateString(station.name, 60),
@@ -486,8 +565,8 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
         rate: activeRate,
         billingUnit: station.billingUnit,
         label,
-        ps5Mode: station.type === 'ps5' ? ps5Mode : undefined,
-      };
+        ...(station.type === 'ps5' ? { ps5Mode } : {}),
+      });
 
       const prepaidMinutes =
         options?.durationLimitMinutes && options.durationLimitMinutes > 0
@@ -498,25 +577,28 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
       const path = `users/${uid}/active_sessions/${stationId}`;
 
       runSafeWrite(OperationType.CREATE, path, async () => {
-        await setDoc(doc(db, 'users', uid, 'active_sessions', stationId), {
-          id: sessionId,
-          userId: uid,
-          stationId,
-          mode: prepaidMinutes > 0 ? 'prepaid' : 'open',
-          status: 'running',
-          startedAt: startTs,
-          startedAtIso: new Date(startTs).toISOString(),
-          prepaidMinutes,
-          pausedAt: null,
-          totalPausedMs: 0,
-          ps5Mode: station.type === 'ps5' ? ps5Mode : null,
-          segments: [initialSegment],
-          canteenOrder: [],
-          customerName: '',
-          customerPhone: '',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await setDoc(
+          doc(db, 'users', uid, 'active_sessions', stationId),
+          stripUndefined({
+            id: sessionId,
+            userId: uid,
+            stationId,
+            mode: prepaidMinutes > 0 ? 'prepaid' : 'open',
+            status: 'running',
+            startedAt: startTs,
+            startedAtIso: new Date(startTs).toISOString(),
+            prepaidMinutes,
+            pausedAt: null,
+            totalPausedMs: 0,
+            ps5Mode: station.type === 'ps5' ? ps5Mode : null,
+            segments: [initialSegment],
+            canteenOrder: [],
+            customerName: '',
+            customerPhone: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
       });
     },
     [uid, runSafeWrite],
@@ -597,7 +679,7 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
       runSafeWrite(OperationType.UPDATE, path, async () => {
         await updateDoc(doc(db, 'users', uid, 'active_sessions', stationId), {
           ps5Mode: nextMode,
-          segments: [...closedSegments, newSegment],
+          segments: stripUndefined([...closedSegments, newSegment]),
           updatedAt: serverTimestamp(),
         });
       });
@@ -647,7 +729,7 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
         )
         .slice(-99);
 
-      const newSegment: RateSegment = {
+      const newSegment: RateSegment = stripUndefined({
         id: makeSafeId('seg'),
         stationId: targetStation.id,
         stationName: truncateString(targetStation.name, 60),
@@ -656,33 +738,36 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
         rate: targetRate,
         billingUnit: targetStation.billingUnit,
         label: targetLabel,
-        ps5Mode: targetStation.type === 'ps5' ? targetMode : undefined,
-      };
+        ...(targetStation.type === 'ps5' ? { ps5Mode: targetMode } : {}),
+      });
 
       const prepaidMinutes = session.durationLimitMinutes ?? 0;
       const path = `users/${uid}/active_sessions/${toStationId}`;
 
       runSafeWrite(OperationType.WRITE, path, async () => {
         const batch = writeBatch(db);
-        batch.set(doc(db, 'users', uid, 'active_sessions', toStationId), {
-          id: session.id,
-          userId: uid,
-          stationId: toStationId,
-          mode: prepaidMinutes > 0 ? 'prepaid' : 'open',
-          status: session.status,
-          startedAt: session.startedAt,
-          startedAtIso: new Date(session.startedAt).toISOString(),
-          prepaidMinutes,
-          pausedAt: session.pausedAt,
-          totalPausedMs: session.totalPausedMs,
-          ps5Mode: targetStation.type === 'ps5' ? targetMode : null,
-          segments: [...closedSegments, newSegment],
-          canteenOrder: session.canteenOrders.slice(0, 100),
-          customerName: truncateString(session.customerName, 80),
-          customerPhone: '',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        batch.set(
+          doc(db, 'users', uid, 'active_sessions', toStationId),
+          stripUndefined({
+            id: session.id,
+            userId: uid,
+            stationId: toStationId,
+            mode: prepaidMinutes > 0 ? 'prepaid' : 'open',
+            status: session.status,
+            startedAt: session.startedAt,
+            startedAtIso: new Date(session.startedAt).toISOString(),
+            prepaidMinutes,
+            pausedAt: session.pausedAt,
+            totalPausedMs: session.totalPausedMs,
+            ps5Mode: targetStation.type === 'ps5' ? targetMode : null,
+            segments: stripUndefined([...closedSegments, newSegment]),
+            canteenOrder: stripUndefined(session.canteenOrders.slice(0, 100)),
+            customerName: truncateString(session.customerName, 80),
+            customerPhone: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
         batch.delete(doc(db, 'users', uid, 'active_sessions', fromStationId));
         await batch.commit();
       });
@@ -790,7 +875,7 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
       const currentSeq = settingsRef.current.nextReceiptSeq;
       const receiptNumber = `CC-${currentSeq}`;
       const txId = makeSafeId('tx');
-      const completedAt = Date.now();
+      const completedAt = Math.max(session.startedAt, Date.now());
       const customerName = truncateString(payload.customerName, 80);
 
       const transaction: CompletedTransaction = {
@@ -801,8 +886,8 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
         stationType: station.type,
         startedAt: session.startedAt,
         endedAt: completedAt,
-        activeDurationMs: metrics.activeDurationMs,
-        pausedDurationMs: metrics.pausedDurationMs,
+        activeDurationMs: Math.max(0, Math.round(metrics.activeDurationMs)),
+        pausedDurationMs: Math.max(0, Math.round(metrics.pausedDurationMs)),
         durationLimitMinutes: session.durationLimitMinutes,
         wasOvertime: metrics.isOvertime,
         segmentBreakdown: metrics.segmentBreakdown.slice(0, 100),
@@ -821,7 +906,7 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
 
       const safeSegments =
         transaction.segmentBreakdown.length > 0
-          ? transaction.segmentBreakdown
+          ? stripUndefined(transaction.segmentBreakdown)
           : [
               {
                 label: station.type === 'ps5' ? 'PS5 Session' : 'Snooker Table',
@@ -836,37 +921,40 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
       const path = `users/${uid}/transactions/${txId}`;
       runSafeWrite(OperationType.WRITE, path, async () => {
         const batch = writeBatch(db);
-        batch.set(doc(db, 'users', uid, 'transactions', txId), {
-          id: txId,
-          userId: uid,
-          receiptNumber: truncateString(receiptNumber, 32),
-          stationId: station.id,
-          stationName: transaction.stationName,
-          stationType: station.type,
-          mode: session.durationLimitMinutes ? 'prepaid' : 'open',
-          startedAt: session.startedAt,
-          startedAtIso: new Date(session.startedAt).toISOString(),
-          completedAt,
-          completedAtIso: new Date(completedAt).toISOString(),
-          activeDurationMs: transaction.activeDurationMs,
-          totalPausedMs: transaction.pausedDurationMs,
-          segments: safeSegments,
-          canteenOrder: transaction.canteenOrders,
-          timeCharge: transaction.timeCharge,
-          canteenCharge: transaction.canteenCharge,
-          subtotal: transaction.subtotal,
-          discountType: transaction.discountType,
-          discountValue: transaction.discountValue,
-          discount: transaction.discountAmount,
-          totalAmount: transaction.totalAmount,
-          durationLimitMinutes: transaction.durationLimitMinutes,
-          wasOvertime: transaction.wasOvertime,
-          paymentMethod: transaction.paymentMethod,
-          customerName,
-          customerPhone: '',
-          status: 'completed',
-          createdAt: serverTimestamp(),
-        });
+        batch.set(
+          doc(db, 'users', uid, 'transactions', txId),
+          stripUndefined({
+            id: txId,
+            userId: uid,
+            receiptNumber: truncateString(receiptNumber, 32),
+            stationId: station.id,
+            stationName: transaction.stationName,
+            stationType: station.type,
+            mode: session.durationLimitMinutes ? 'prepaid' : 'open',
+            startedAt: session.startedAt,
+            startedAtIso: new Date(session.startedAt).toISOString(),
+            completedAt,
+            completedAtIso: new Date(completedAt).toISOString(),
+            activeDurationMs: transaction.activeDurationMs,
+            totalPausedMs: transaction.pausedDurationMs,
+            segments: safeSegments,
+            canteenOrder: stripUndefined(transaction.canteenOrders),
+            timeCharge: transaction.timeCharge,
+            canteenCharge: transaction.canteenCharge,
+            subtotal: transaction.subtotal,
+            discountType: transaction.discountType,
+            discountValue: transaction.discountValue,
+            discount: transaction.discountAmount,
+            totalAmount: transaction.totalAmount,
+            durationLimitMinutes: transaction.durationLimitMinutes,
+            wasOvertime: transaction.wasOvertime,
+            paymentMethod: transaction.paymentMethod,
+            customerName,
+            customerPhone: '',
+            status: 'completed',
+            createdAt: serverTimestamp(),
+          }),
+        );
         batch.delete(doc(db, 'users', uid, 'active_sessions', payload.stationId));
         batch.update(doc(db, 'users', uid), {
           nextReceiptSeq: Math.min(99999999, currentSeq + 1),
@@ -1035,9 +1123,7 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
       const snap = await getDocs(
         query(collection(db, 'users', uid, 'transactions'), where('userId', '==', uid)),
       );
-      const batch = writeBatch(db);
-      snap.docs.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
+      await deleteRefsInChunks(snap.docs.map((d) => d.ref));
     });
   }, [uid, runSafeWrite]);
 
@@ -1054,12 +1140,18 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
         getDocs(query(collection(db, 'users', uid, 'transactions'), where('userId', '==', uid))),
       ]);
 
-      const batch = writeBatch(db);
-      stSnap.docs.forEach((d) => batch.delete(d.ref));
-      itemSnap.docs.forEach((d) => batch.delete(d.ref));
-      sessSnap.docs.forEach((d) => batch.delete(d.ref));
-      txSnap.docs.forEach((d) => batch.delete(d.ref));
+      // Delete existing documents in chunks of <= 12 first so we never exceed
+      // Firestore's 20 rule-evaluation exists() calls per batch or collide on same doc ref.
+      const allDeleteRefs = [
+        ...sessSnap.docs.map((d) => d.ref),
+        ...stSnap.docs.map((d) => d.ref),
+        ...itemSnap.docs.map((d) => d.ref),
+        ...txSnap.docs.map((d) => d.ref),
+      ];
+      await deleteRefsInChunks(allDeleteRefs);
 
+      // Re-seed default stations (5 docs = 5 exists() calls)
+      const stationsBatch = writeBatch(db);
       DEFAULT_STATIONS.forEach((st, idx) => {
         const payload: Record<string, unknown> = {
           id: st.id,
@@ -1074,11 +1166,14 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
         };
         if (st.subtitle) payload.subtitle = truncateString(st.subtitle, 80);
         if (st.type === 'ps5' && st.ps5Rates) payload.ps5Rates = st.ps5Rates;
-        batch.set(doc(db, 'users', uid, 'stations', st.id), payload);
+        stationsBatch.set(doc(db, 'users', uid, 'stations', st.id), payload);
       });
+      await stationsBatch.commit();
 
+      // Re-seed default canteen menu (6 docs = 6 exists() calls)
+      const canteenBatch = writeBatch(db);
       DEFAULT_CANTEEN_MENU.forEach((item, idx) => {
-        batch.set(doc(db, 'users', uid, 'canteen_items', item.id), {
+        canteenBatch.set(doc(db, 'users', uid, 'canteen_items', item.id), {
           id: item.id,
           userId: uid,
           name: truncateString(item.name, 60),
@@ -1089,8 +1184,10 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
           updatedAt: serverTimestamp(),
         });
       });
+      await canteenBatch.commit();
 
-      batch.update(doc(db, 'users', uid), {
+      // Reset club profile settings
+      await updateDoc(doc(db, 'users', uid), {
         clubName: DEFAULT_SETTINGS.clubName,
         clubSubtitle: DEFAULT_SETTINGS.clubSubtitle,
         receiptFooter: DEFAULT_SETTINGS.receiptFooter,
@@ -1099,8 +1196,6 @@ export function usePosStore(user: User | null, preferredClubName?: string) {
         onboardingComplete: true,
         updatedAt: serverTimestamp(),
       });
-
-      await batch.commit();
     });
   }, [uid, runSafeWrite]);
 

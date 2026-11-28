@@ -1,6 +1,7 @@
 import React from 'react';
-import { AlertTriangle, RotateCw } from 'lucide-react';
-import type { FirestoreErrorInfo } from '../lib/firebase';
+import { signOut } from 'firebase/auth';
+import { AlertTriangle, LogOut, RotateCw } from 'lucide-react';
+import { auth, type FirestoreErrorInfo } from '../lib/firebase';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -32,7 +33,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             'Daily database quota reached. Your free quota resets automatically tomorrow, or you can upgrade your Firebase plan.';
         } else if (lower.includes('permission') || lower.includes('insufficient')) {
           message =
-            'Access check failed for your workspace. Please sign out and sign back in with your verified account.';
+            'Access check failed for your workspace. Reload below, or sign out and sign back in with your verified account.';
         } else {
           message = parsed.error;
         }
@@ -49,6 +50,15 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   componentDidCatch(error: Error) {
     console.error('POS ErrorBoundary caught error:', error);
   }
+
+  private handleSignOutAndReload = async () => {
+    try {
+      await signOut(auth);
+    } catch {
+      // Proceed to reload even if signOut fails offline
+    }
+    window.location.reload();
+  };
 
   render() {
     if (this.state.hasError) {
@@ -70,14 +80,24 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="w-full h-10 px-4 text-xs font-semibold text-[#FFFFFF] bg-[#18181B] hover:bg-[#27272A] rounded-lg active:scale-[0.97] transition-all inline-flex items-center justify-center gap-2"
-              >
-                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Reload Workspace</span>
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="w-full h-10 px-4 text-xs font-semibold text-[#FFFFFF] bg-[#18181B] hover:bg-[#27272A] rounded-lg active:scale-[0.97] transition-all inline-flex items-center justify-center gap-2"
+                >
+                  <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Reload Workspace</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={this.handleSignOutAndReload}
+                  className="w-full h-10 px-4 text-xs font-medium text-[#3F3F46] bg-[#F9F8F6] hover:bg-[#F3F1EC] border border-[#EAE8E3] rounded-lg active:scale-[0.97] transition-all inline-flex items-center justify-center gap-2"
+                >
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sign Out &amp; Retry</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
